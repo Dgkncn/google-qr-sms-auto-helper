@@ -2,6 +2,7 @@
  * Google QR SMS Auto - Content Script v2.1
  * 借鉴与改编自: https://github.com/havenicec/google-qr-sms-helper (MIT License, Copyright (c) 2026 havenicec)
  * v2.1: 增强二维码提取 + 更稳定的面板状态显示
+ * v2.3: 实时进度回报 + 90 秒看门狗，不再无限停在「正在识别并注入...」
  */
 (() => {
   const isCloudConsole = location.hostname === "console.cloud.google.com";
@@ -15,7 +16,7 @@
 
   const title = document.createElement("div");
   title.style.cssText = "font-weight:700;font-size:14px;display:flex;justify-content:space-between;align-items:center;";
-  title.textContent = "\u26A1 Google \u9A8C\u8BC1\u964D\u7EA7\u52A9\u624B v2.1";
+  title.textContent = "Google \u9A8C\u8BC1\u964D\u7EA7\u52A9\u624B v2.3.2";
   panel.appendChild(title);
 
   const statusEl = document.createElement("div");
@@ -28,6 +29,29 @@
 
   document.body.appendChild(panel);
 
+  let downgradeActive = false;
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (downgradeActive && msg && msg.action === "downgradeProgress" && msg.text) {
+      statusEl.textContent = msg.text;
+    }
+  });
+
+  function sendMessageWithTimeout(msg, ms) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("后台 " + Math.round(ms / 1000) + " 秒无响应：二维码可能已过期，或网络请求卡住。请重新生成二维码再试。"));
+        }
+      }, ms);
+      chrome.runtime.sendMessage(msg).then(
+        (r) => { if (!settled) { settled = true; clearTimeout(timer); resolve(r); } },
+        (e) => { if (!settled) { settled = true; clearTimeout(timer); reject(e); } }
+      );
+    });
+  }
+
   // ==================== 1. Cloud Console ====================
   if (isCloudConsole) {
     let shellClicked = false;
@@ -38,14 +62,14 @@
     function findVerifyButton() {
       for (const el of document.querySelectorAll("button, a, [role='button']")) {
         const t = (el.textContent || "").trim();
-        if (t === "Verify" || t === "\u9A8C\u8BC1" || t === "Verify account" || t === "\u9A8C\u8BC1\u8D26\u53F7") return el;
+        if (t === "Verify" || t === "\u9A8C\u8BC1" || t === "\u9A57\u8B49" || t === "Verify account" || t === "\u9A8C\u8BC1\u8D26\u53F7" || t === "\u9A57\u8B49\u5E33\u865F") return el;
       }
       return null;
     }
 
     function findCloudShellButton() {
       return document.querySelector(
-        'button[aria-label*="Cloud Shell"], button[mattooltip*="Cloud Shell"], [id*="cloudshell-toggle"], [data-prober*="cloudshell"], button[aria-label*="\u6FC0\u6D3B Cloud Shell"], button[aria-label*="Activate Cloud Shell"]'
+        'button[aria-label*="Cloud Shell"], button[mattooltip*="Cloud Shell"], [id*="cloudshell-toggle"], [data-prober*="cloudshell"], button[aria-label*="\u6FC0\u6D3B Cloud Shell"], button[aria-label*="\u555F\u7528 Cloud Shell"], button[aria-label*="Activate Cloud Shell"]'
       );
     }
 
@@ -102,9 +126,10 @@
       let smsTarget = null;
       for (const r of radios) {
         const ct = (r.closest("label, li, div")?.textContent || r.getAttribute("aria-label") || "").toLowerCase();
-        if (ct.includes("text message") || ct.includes("sms") || ct.includes("\u77ED\u4FE1") || ct.includes("\u6587\u5B57\u8A0A\u606F")) { smsTarget = r; break; }
+        if (ct.includes("text message") || ct.includes("sms") || ct.includes("\u77ED\u4FE1") || ct.includes("\u7C21\u8A0A") || ct.includes("\u6587\u5B57\u8A0A\u606F")) { smsTarget = r; break; }
       }
-      if (!smsTarget && radios.length > 0) smsTarget = radios[0];
+      // \u53EA\u6709\u4E00\u500B\u9078\u9805\u6642\u624D\u76F2\u9078\uFF1B\u591A\u9078\u9805\u6642\u5BE7\u53EF\u7559\u7D66\u4F7F\u7528\u8005\u624B\u52D5\u9078\uFF0C\u907F\u514D\u8AA4\u9EDE QR
+      if (!smsTarget && radios.length === 1) smsTarget = radios[0];
       if (smsTarget) {
         optionSelected = true;
         smsTarget.click();
@@ -167,18 +192,21 @@
   // ==================== Helper: downgrade flow ====================
   async function runDowngrade(isManual, preExtractedUrl) {
     try {
+      downgradeActive = true;
       btn.disabled = true;
       btn.textContent = "\u6B63\u5728\u8BC6\u522B\u5E76\u6CE8\u5165...";
       const qrUrl = preExtractedUrl || (await extractQrUrlFromPage());
       statusEl.textContent = "\u2705 \u5DF2\u8BC6\u522B\u4E8C\u7EF4\u7801\uFF0C\u6B63\u5728\u540E\u53F0\u6CE8\u5165 [3,null,4]...";
 
-      const res = await chrome.runtime.sendMessage({ action: "downgradeQr", qrUrl });
+      const res = await sendMessageWithTimeout({ action: "downgradeQr", qrUrl }, 90000);
       if (!res || !res.ok) {
         throw new Error(res ? res.error : "\u540E\u53F0\u8BF7\u6C42\u5931\u8D25");
       }
 
       const hasMarker = typeof res.ydResp === "string" && res.ydResp.includes("[3,null,4]");
-      if (!hasMarker) {
+      if (res.consentSkipped) {
+        statusEl.textContent = "\u26A0\uFE0F \u65B0\u7248 consent \u5DF2\u8DF3\u8FC7\uFF0C\u76F4\u63A5\u8DF3\u8F6C\u9009\u62E9\u9875...";
+      } else if (!hasMarker) {
         statusEl.textContent = "\u26A0\uFE0F \u670D\u52A1\u7AEF\u8FD4\u56DE\u672A\u5305\u542B [3,null,4]\uFF0C\u5C1D\u8BD5\u7EE7\u7EED\u8DF3\u8F6C...";
       } else {
         statusEl.textContent = "\u2705 [3,null,4] \u6CE8\u5165\u6210\u529F\uFF01\u6B63\u5728\u8DF3\u8F6C...";
@@ -196,6 +224,7 @@
       }
       location.replace(targetUrl);
     } catch (e) {
+      downgradeActive = false;
       statusEl.innerHTML = "\u274C Error: " + e.message;
       btn.disabled = false;
       btn.textContent = "\u91CD\u8BD5\u4E00\u952E\u964D\u7EA7";
