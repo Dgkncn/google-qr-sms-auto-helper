@@ -1,55 +1,62 @@
 /**
- * Google QR SMS Auto - Background Service Worker v2.1
- * 借鉴与改编自: https://github.com/havenicec/google-qr-sms-helper (MIT License, Copyright (c) 2026 havenicec)
- * v2.1 修复: 使用 MAIN world 注入解决 SameSite cookie 问题，增加多级降级策略
+ * Google QR SMS Auto - Background Service Worker v2.2
+ * Based on: https://github.com/havenicec/google-qr-sms-helper (MIT, havenicec)
+ * v2.2: Fix "browser unsafe" by narrowing UA spoof to verification-only paths
  */
 const IPAD_MINI_UA = "Mozilla/5.0 (iPad; CPU OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1";
 const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 const CONSOLE_AUTO_URL = "https://console.cloud.google.com/?cloudshell=true&auto_qr_sms=1";
 
+const IPAD_HEADERS = [
+  { header: "User-Agent", operation: "set", value: IPAD_MINI_UA },
+  { header: "Sec-CH-UA", operation: "remove" },
+  { header: "Sec-CH-UA-Mobile", operation: "remove" },
+  { header: "Sec-CH-UA-Platform", operation: "remove" },
+  { header: "Sec-CH-UA-Platform-Version", operation: "remove" },
+  { header: "Sec-CH-UA-Model", operation: "remove" },
+  { header: "Sec-CH-UA-Full-Version-List", operation: "remove" },
+  { header: "Sec-CH-UA-Arch", operation: "remove" },
+  { header: "Sec-CH-UA-Bitness", operation: "remove" }
+];
+const IPHONE_HEADERS = [
+  { header: "User-Agent", operation: "set", value: IPHONE_UA },
+  { header: "Sec-CH-UA", operation: "remove" },
+  { header: "Sec-CH-UA-Mobile", operation: "remove" },
+  { header: "Sec-CH-UA-Platform", operation: "remove" },
+  { header: "Sec-CH-UA-Platform-Version", operation: "remove" },
+  { header: "Sec-CH-UA-Model", operation: "remove" },
+  { header: "Sec-CH-UA-Full-Version-List", operation: "remove" }
+];
+const RES_TYPES = ["main_frame", "sub_frame", "xmlhttprequest", "other"];
+
 function setupRules() {
   chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: [1, 2],
+    removeRuleIds: [1, 2, 3, 4, 5, 6],
     addRules: [
       {
         id: 1, priority: 1,
-        action: {
-          type: "modifyHeaders",
-          requestHeaders: [
-            { header: "User-Agent", operation: "set", value: IPAD_MINI_UA },
-            { header: "Sec-CH-UA", operation: "remove" },
-            { header: "Sec-CH-UA-Mobile", operation: "remove" },
-            { header: "Sec-CH-UA-Platform", operation: "remove" },
-            { header: "Sec-CH-UA-Platform-Version", operation: "remove" },
-            { header: "Sec-CH-UA-Model", operation: "remove" },
-            { header: "Sec-CH-UA-Full-Version-List", operation: "remove" },
-            { header: "Sec-CH-UA-Arch", operation: "remove" },
-            { header: "Sec-CH-UA-Bitness", operation: "remove" }
-          ]
-        },
-        condition: {
-          urlFilter: "||accounts.google.com/*",
-          resourceTypes: ["main_frame", "sub_frame", "xmlhttprequest", "other"]
-        }
+        action: { type: "modifyHeaders", requestHeaders: IPAD_HEADERS },
+        condition: { urlFilter: "||accounts.google.com/challenge/*", resourceTypes: RES_TYPES }
+      },
+      {
+        id: 3, priority: 1,
+        action: { type: "modifyHeaders", requestHeaders: IPAD_HEADERS },
+        condition: { urlFilter: "||accounts.google.com/uplevelingstep/*", resourceTypes: RES_TYPES }
+      },
+      {
+        id: 4, priority: 1,
+        action: { type: "modifyHeaders", requestHeaders: IPAD_HEADERS },
+        condition: { urlFilter: "||accounts.google.com/_/IdvUplevelingUi/*", resourceTypes: RES_TYPES }
       },
       {
         id: 2, priority: 10,
-        action: {
-          type: "modifyHeaders",
-          requestHeaders: [
-            { header: "User-Agent", operation: "set", value: IPHONE_UA },
-            { header: "Sec-CH-UA", operation: "remove" },
-            { header: "Sec-CH-UA-Mobile", operation: "remove" },
-            { header: "Sec-CH-UA-Platform", operation: "remove" },
-            { header: "Sec-CH-UA-Platform-Version", operation: "remove" },
-            { header: "Sec-CH-UA-Model", operation: "remove" },
-            { header: "Sec-CH-UA-Full-Version-List", operation: "remove" }
-          ]
-        },
-        condition: {
-          urlFilter: "||accounts.google.com/devicephoneverification/*",
-          resourceTypes: ["main_frame", "sub_frame", "xmlhttprequest", "other"]
-        }
+        action: { type: "modifyHeaders", requestHeaders: IPHONE_HEADERS },
+        condition: { urlFilter: "||accounts.google.com/devicephoneverification/*", resourceTypes: RES_TYPES }
+      },
+      {
+        id: 5, priority: 10,
+        action: { type: "modifyHeaders", requestHeaders: IPHONE_HEADERS },
+        condition: { urlFilter: "||accounts.google.com/_/DevicePhoneVerificationUi/*", resourceTypes: RES_TYPES }
       }
     ]
   });
@@ -71,7 +78,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "downgradeQr") {
     const tabId = sender.tab ? sender.tab.id : null;
-    handleDowngrade(msg.qrUrl, tabId).then(sendResponse).catch(err => {
+    handleDowngrade(msg.qrUrl, tabId, msg.pageUrl || "").then(sendResponse).catch(err => {
       sendResponse({ ok: false, error: String(err) });
     });
     return true;
@@ -89,38 +96,65 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 
-function extractParams(html) {
+function extractParams(html, pageUrl) {
   let at = "", dsh = "", tl = "";
+
   const atPatterns = [
     /"SNlM0e"\s*:\s*"([^"]+)"/,
-    /SNlM0e\\x22:\\x22([^\\]+)/,
-    /SNlM0e['"]\s*:\s*['"]([\w._-]+)/
+    /SNlM0e\\x22:\\x22([^\\]+)/
   ];
   for (const p of atPatterns) {
     const m = html.match(p);
     if (m && m[1]) { at = m[1]; break; }
   }
+
   const dshPatterns = [
     /"Qzxixc"\s*:\s*"([^"]+)"/,
     /Qzxixc\\x22:\\x22([^\\]+)/,
-    /Qzxixc['"]\s*:\s*['"]([\w._-]+)/,
     /dsh=([A-Za-z0-9_.-]{10,})/
   ];
   for (const p of dshPatterns) {
     const m = html.match(p);
     if (m && m[1]) { dsh = m[1]; break; }
   }
+
   const tlPatterns = [
-    /key:\s*['"]ds:0['"][^\}]*data:\s*\["([^"]+)"\]/,
-    /"tl"\s*:\s*"(ADG-[A-Za-z0-9_-]+)"/,
-    /tl\\x22:\\x22(ADG-[^\\]+)/,
+    /key:\s*['"]ds:0['"][^\}]*data:\s*\[\s*"([^"]+)"\]/,
+    /"tl"\s*:\s*"([^"]{5,})"/,
+    /tl\\x22:\\x22([^\\]{5,}?)\\x22/,
     /ADG-[A-Za-z0-9_-]+/,
-    /tl=([A-Za-z0-9_-]{5,})/
+    /AF_initDataCallback\(\{[^}]*key:\s*'ds:0'[^}]*data:\s*\[\s*"([^"]+)"/
   ];
   for (const p of tlPatterns) {
     const m = html.match(p);
     if (m) { tl = m[1] || m[0]; break; }
   }
+
+  if (!tl) {
+    const allUrls = html.match(/tl=([A-Za-z0-9_.-]{5,})/g);
+    if (allUrls && allUrls.length > 0) {
+      tl = allUrls[0].replace("tl=", "");
+    }
+  }
+
+  if (!tl && pageUrl) {
+    try {
+      const u = new URL(pageUrl);
+      const tlParam = u.searchParams.get("tl");
+      if (tlParam) tl = tlParam;
+    } catch (e) {}
+  }
+
+  if (!tl) {
+    const dsBlocks = html.matchAll(/data:\s*\[\s*"([^"]{10,})"\s*\]/g);
+    for (const dm of dsBlocks) {
+      if (dm[1] && !dm[1].includes(" ") && dm[1].length < 100) {
+        tl = dm[1];
+        break;
+      }
+    }
+  }
+
   return { at, dsh, tl };
 }
 
@@ -154,13 +188,10 @@ async function resolveShortUrl(qrUrl) {
 
 async function fetchInMainWorld(tabId, url) {
   const results = await chrome.scripting.executeScript({
-    target: { tabId },
-    world: "MAIN",
+    target: { tabId }, world: "MAIN",
     func: async (u) => {
-      try {
-        const r = await fetch(u, { credentials: "include" });
-        return await r.text();
-      } catch (e) { return ""; }
+      try { const r = await fetch(u, { credentials: "include" }); return await r.text(); }
+      catch (e) { return ""; }
     },
     args: [url]
   });
@@ -169,8 +200,7 @@ async function fetchInMainWorld(tabId, url) {
 
 async function rpcInMainWorld(tabId, rpcid, payload, sourcePath, tl, at) {
   const results = await chrome.scripting.executeScript({
-    target: { tabId },
-    world: "MAIN",
+    target: { tabId }, world: "MAIN",
     func: async (rpcid, payload, sourcePath, tl, at) => {
       const url = `https://accounts.google.com/devicephoneverification/_/DevicePhoneVerificationUi/data/batchexecute?rpcids=${rpcid}&source-path=${sourcePath}&hl=en&tl=${encodeURIComponent(tl)}&rt=c`;
       const body = new URLSearchParams({
@@ -205,15 +235,12 @@ async function rpcFallback(rpcid, payload, sourcePath, tl, at) {
 
 async function callRpc(tabId, rpcid, payload, sourcePath, tl, at) {
   if (tabId) {
-    try {
-      const r = await rpcInMainWorld(tabId, rpcid, payload, sourcePath, tl, at);
-      if (r) return r;
-    } catch (e) {}
+    try { const r = await rpcInMainWorld(tabId, rpcid, payload, sourcePath, tl, at); if (r) return r; } catch (e) {}
   }
   return await rpcFallback(rpcid, payload, sourcePath, tl, at);
 }
 
-async function handleDowngrade(qrUrl, tabId) {
+async function handleDowngrade(qrUrl, tabId, pageUrl) {
   let targetUrl = qrUrl;
   if (targetUrl.includes("g.co/verify/") || targetUrl.includes("g.co/")) {
     targetUrl = await resolveShortUrl(qrUrl);
@@ -221,35 +248,47 @@ async function handleDowngrade(qrUrl, tabId) {
 
   let at = "", dsh = "", tl = "";
 
-  // 策略 A: MAIN world 注入 fetch（最可靠，使用页面完整 session cookies）
-  if (tabId) {
+  if (!tl && pageUrl) {
     try {
-      const html = await fetchInMainWorld(tabId, targetUrl);
-      if (html) ({ at, dsh, tl } = extractParams(html));
+      const u = new URL(pageUrl);
+      const tlParam = u.searchParams.get("tl");
+      if (tlParam) tl = tlParam;
+      if (!dsh) { const d = u.searchParams.get("dsh"); if (d) dsh = d; }
     } catch (e) {}
   }
 
-  // 策略 B: Service Worker 直接 fetch
+  if (tabId) {
+    try {
+      const html = await fetchInMainWorld(tabId, targetUrl);
+      if (html) {
+        const ex = extractParams(html, pageUrl);
+        if (!at && ex.at) at = ex.at;
+        if (!dsh && ex.dsh) dsh = ex.dsh;
+        if (!tl && ex.tl) tl = ex.tl;
+      }
+    } catch (e) {}
+  }
+
   if (!at || !dsh || !tl) {
     try {
       const resp = await fetch(targetUrl, { credentials: "include" });
       const html = await resp.text();
-      const ex = extractParams(html);
+      const ex = extractParams(html, pageUrl);
       if (!at && ex.at) at = ex.at;
       if (!dsh && ex.dsh) dsh = ex.dsh;
       if (!tl && ex.tl) tl = ex.tl;
     } catch (e) {}
   }
 
-  // 策略 C: 从当前页面 HTML 提取（QR 页面自身可能包含这些参数）
   if ((!at || !dsh || !tl) && tabId) {
     try {
       const results = await chrome.scripting.executeScript({
         target: { tabId }, world: "MAIN",
-        func: () => document.documentElement.innerHTML
+        func: () => ({ html: document.documentElement.innerHTML, url: location.href })
       });
       if (results && results[0] && results[0].result) {
-        const ex = extractParams(results[0].result);
+        const { html, url } = results[0].result;
+        const ex = extractParams(html, url);
         if (!at && ex.at) at = ex.at;
         if (!dsh && ex.dsh) dsh = ex.dsh;
         if (!tl && ex.tl) tl = ex.tl;
@@ -262,7 +301,7 @@ async function handleDowngrade(qrUrl, tabId) {
     if (!at) missing.push("SNlM0e");
     if (!dsh) missing.push("Qzxixc");
     if (!tl) missing.push("TL");
-    throw new Error("未能提取: " + missing.join(" / ") + "（已尝试 MAIN world / SW fetch / 页面提取）");
+    throw new Error("未能提取: " + missing.join(" / "));
   }
 
   await callRpc(tabId, "MypxBd", [tl, dsh, false, null, null, false, null, null, "browser"], "%2Fdevicephoneverification%2Finitiate", tl, at);
@@ -281,7 +320,7 @@ async function handleDowngrade(qrUrl, tabId) {
     const consentResp = await fetch(consentUrl, { credentials: "include" });
     const consentHtml = await consentResp.text();
     const m = consentHtml.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
-    if (!m) throw new Error("未能从 consent 页面提取到 UUID（已尝试 MAIN world 和 SW）");
+    if (!m) throw new Error("未能从 consent 页提取 UUID");
     rid = m[0];
   }
 

@@ -172,7 +172,7 @@
       const qrUrl = preExtractedUrl || (await extractQrUrlFromPage());
       statusEl.textContent = "\u2705 \u5DF2\u8BC6\u522B\u4E8C\u7EF4\u7801\uFF0C\u6B63\u5728\u540E\u53F0\u6CE8\u5165 [3,null,4]...";
 
-      const res = await chrome.runtime.sendMessage({ action: "downgradeQr", qrUrl });
+      const res = await chrome.runtime.sendMessage({ action: "downgradeQr", qrUrl, pageUrl: location.href });
       if (!res || !res.ok) {
         throw new Error(res ? res.error : "\u540E\u53F0\u8BF7\u6C42\u5931\u8D25");
       }
