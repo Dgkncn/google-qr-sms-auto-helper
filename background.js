@@ -1,7 +1,7 @@
 /**
- * Google QR SMS Auto - Background Service Worker v2.2
+ * Google QR SMS Auto - Background Service Worker v2.3
  * Based on: https://github.com/havenicec/google-qr-sms-helper (MIT, havenicec)
- * v2.2: Fix "browser unsafe" by narrowing UA spoof to verification-only paths
+ * v2.3: Fix "browser unsafe" by narrowing UA spoof to verification-only paths
  */
 const IPAD_MINI_UA = "Mozilla/5.0 (iPad; CPU OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1";
 const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
@@ -248,12 +248,27 @@ async function handleDowngrade(qrUrl, tabId, pageUrl) {
 
   let at = "", dsh = "", tl = "";
 
-  if (!tl && pageUrl) {
+  // Extract tl/dsh from the resolved targetUrl (devicephoneverification/begin?...&tl=xxx&dsh=yyy)
+  try {
+    const tu = new URL(targetUrl);
+    const tlP = tu.searchParams.get("tl");
+    const dshP = tu.searchParams.get("dsh");
+    if (tlP) tl = tlP;
+    if (dshP) dsh = dshP;
+  } catch (e) {}
+
+  // Also try from the QR page URL
+  if ((!tl || !dsh) && pageUrl) {
     try {
       const u = new URL(pageUrl);
-      const tlParam = u.searchParams.get("tl");
-      if (tlParam) tl = tlParam;
+      if (!tl) { const t = u.searchParams.get("tl"); if (t) tl = t; }
       if (!dsh) { const d = u.searchParams.get("dsh"); if (d) dsh = d; }
+      // Also check the 'continue' param which may contain tl=
+      if (!tl) {
+        const cont = u.searchParams.get("continue") || "";
+        const cm = cont.match(/[?&]tl=([^&]+)/);
+        if (cm) tl = decodeURIComponent(cm[1]);
+      }
     } catch (e) {}
   }
 
