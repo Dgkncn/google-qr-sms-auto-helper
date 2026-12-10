@@ -1,7 +1,7 @@
 /**
- * Google QR SMS Auto - Background Service Worker v2.4
+ * Google QR SMS Auto - Background Service Worker v2.4.1
  * Based on: https://github.com/havenicec/google-qr-sms-helper (MIT, havenicec)
- * v2.4: Fix TL extraction - resolve g.co short URL via MAIN world + hidden tab fallback
+ * v2.4.1: Fix TL extraction + consent UUID extraction - resolve g.co short URL via MAIN world + hidden tab fallback
  */
 const IPAD_MINI_UA = "Mozilla/5.0 (iPad; CPU OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1";
 const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
@@ -297,25 +297,60 @@ async function handleDowngrade(qrUrl, tabId, pageUrl, fullUrl, pageTl, pageDsh, 
     throw new Error("未能提取: " + missing.join(" / ") + "（已尝试 MAIN world / 隐藏标签页 / SW fetch / 页面提取）");
   }
 
-  await callRpc(tabId, "MypxBd", [tl, dsh, false, null, null, false, null, null, "browser"], "%2Fdevicephoneverification%2Finitiate", tl, at);
+  const initiateResp = await callRpc(tabId, "MypxBd", [tl, dsh, false, null, null, false, null, null, "browser"], "%2Fdevicephoneverification%2Finitiate", tl, at);
+
+  let rid = "";
+  const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+  if (initiateResp) {
+    const m = initiateResp.match(uuidRe);
+    if (m) rid = m[0];
+    if (!rid) { const rm = initiateResp.match(/requestId['":\s]+['"]([^'"]{8,})['"]/); if (rm) rid = rm[1]; }
+  }
 
   const consentUrl = `https://accounts.google.com/devicephoneverification/consent?flow=browser&plt&dsh=${encodeURIComponent(dsh)}&hl=en&tl=${encodeURIComponent(tl)}`;
-  let rid = "";
 
-  if (tabId) {
+  if (!rid && tabId) {
     try {
       const result = await fetchInMainWorld(tabId, consentUrl);
-      const m = result.text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
+      if (result.text) {
+        let m = result.text.match(uuidRe);
+        if (m) rid = m[0];
+        if (!rid) { m = result.text.match(/requestId['":\s]+['"]([^'"]{8,})['"]/); if (m) rid = m[1]; }
+        if (!rid) { m = result.text.match(/rid['":\s]+['"]([^'"]{8,})['"]/); if (m) rid = m[1]; }
+        if (!rid) { m = result.text.match(/"([0-9a-f]{32,})"/); if (m) rid = m[1]; }
+      }
+    } catch (e) {}
+  }
+
+  if (!rid) {
+    try {
+      const ctab = await chrome.tabs.create({ url: consentUrl, active: false });
+      await new Promise(r => setTimeout(r, 3000));
+      try {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: ctab.id }, world: "MAIN",
+          func: () => document.documentElement.innerHTML
+        });
+        const html = (results && results[0] && results[0].result) || "";
+        let m = html.match(uuidRe);
+        if (m) rid = m[0];
+        if (!rid) { m = html.match(/requestId['":\s]+['"]([^'"]{8,})['"]/); if (m) rid = m[1]; }
+        if (!rid) { m = html.match(/"([0-9a-f]{32,})"/); if (m) rid = m[1]; }
+      } finally { chrome.tabs.remove(ctab.id).catch(() => {}); }
+    } catch (e) {}
+  }
+
+  if (!rid) {
+    try {
+      const consentResp = await fetch(consentUrl, { credentials: "include" });
+      const consentHtml = await consentResp.text();
+      const m = consentHtml.match(uuidRe);
       if (m) rid = m[0];
     } catch (e) {}
   }
-  if (!rid) {
-    const consentResp = await fetch(consentUrl, { credentials: "include" });
-    const consentHtml = await consentResp.text();
-    const m = consentHtml.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
-    if (!m) throw new Error("未能从 consent 页提取 UUID");
-    rid = m[0];
-  }
+
+  if (!rid) throw new Error("未能从 consent 页提取 UUID（已尝试 MypxBd 响应 / MAIN world / 隐藏标签页 / SW fetch）");
 
   const ydResp = await callRpc(tabId, "YDtwf", [null, rid, dsh, 7, null, tl, false], "%2Fdevicephoneverification%2Fmodacintro", tl, at);
   return { ok: true, rid, ydResp };
