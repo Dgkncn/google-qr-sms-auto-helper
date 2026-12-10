@@ -129,6 +129,12 @@ google-qr-sms-auto/
 
 ## 📋 六、更新日志 (Changelog)
 
+### v2.4.1 (2024-12-10) — 修复 consent UUID 提取
+
+- **从 MypxBd RPC 响应中提取 rid** — 不再仅依赖 consent 页面
+- **隐藏标签页加载 consent 页** — 确保完整 cookies，可靠提取 UUID
+- **更宽泛的 ID 匹配模式** — 除标准 UUID 外，还匹配 `requestId`、`rid`、32 位+ hex 字符串
+
 ### v2.4.0 (2024-12-10) — 修复 TL 提取: MAIN world + 隐藏标签页解析 g.co
 
 - **MAIN world 解析 g.co 短链接** — 在页面上下文中 fetch，自动携带 Google session cookies
