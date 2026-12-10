@@ -1,7 +1,7 @@
 /**
- * Google QR SMS Auto - Background Service Worker v2.3
+ * Google QR SMS Auto - Background Service Worker v2.4
  * Based on: https://github.com/havenicec/google-qr-sms-helper (MIT, havenicec)
- * v2.3: Fix "browser unsafe" by narrowing UA spoof to verification-only paths
+ * v2.4: Fix TL extraction - resolve g.co short URL via MAIN world + hidden tab fallback
  */
 const IPAD_MINI_UA = "Mozilla/5.0 (iPad; CPU OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1";
 const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
@@ -33,31 +33,11 @@ function setupRules() {
   chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: [1, 2, 3, 4, 5, 6],
     addRules: [
-      {
-        id: 1, priority: 1,
-        action: { type: "modifyHeaders", requestHeaders: IPAD_HEADERS },
-        condition: { urlFilter: "||accounts.google.com/challenge/*", resourceTypes: RES_TYPES }
-      },
-      {
-        id: 3, priority: 1,
-        action: { type: "modifyHeaders", requestHeaders: IPAD_HEADERS },
-        condition: { urlFilter: "||accounts.google.com/uplevelingstep/*", resourceTypes: RES_TYPES }
-      },
-      {
-        id: 4, priority: 1,
-        action: { type: "modifyHeaders", requestHeaders: IPAD_HEADERS },
-        condition: { urlFilter: "||accounts.google.com/_/IdvUplevelingUi/*", resourceTypes: RES_TYPES }
-      },
-      {
-        id: 2, priority: 10,
-        action: { type: "modifyHeaders", requestHeaders: IPHONE_HEADERS },
-        condition: { urlFilter: "||accounts.google.com/devicephoneverification/*", resourceTypes: RES_TYPES }
-      },
-      {
-        id: 5, priority: 10,
-        action: { type: "modifyHeaders", requestHeaders: IPHONE_HEADERS },
-        condition: { urlFilter: "||accounts.google.com/_/DevicePhoneVerificationUi/*", resourceTypes: RES_TYPES }
-      }
+      { id: 1, priority: 1, action: { type: "modifyHeaders", requestHeaders: IPAD_HEADERS }, condition: { urlFilter: "||accounts.google.com/challenge/*", resourceTypes: RES_TYPES } },
+      { id: 3, priority: 1, action: { type: "modifyHeaders", requestHeaders: IPAD_HEADERS }, condition: { urlFilter: "||accounts.google.com/uplevelingstep/*", resourceTypes: RES_TYPES } },
+      { id: 4, priority: 1, action: { type: "modifyHeaders", requestHeaders: IPAD_HEADERS }, condition: { urlFilter: "||accounts.google.com/_/IdvUplevelingUi/*", resourceTypes: RES_TYPES } },
+      { id: 2, priority: 10, action: { type: "modifyHeaders", requestHeaders: IPHONE_HEADERS }, condition: { urlFilter: "||accounts.google.com/devicephoneverification/*", resourceTypes: RES_TYPES } },
+      { id: 5, priority: 10, action: { type: "modifyHeaders", requestHeaders: IPHONE_HEADERS }, condition: { urlFilter: "||accounts.google.com/_/DevicePhoneVerificationUi/*", resourceTypes: RES_TYPES } }
     ]
   });
 }
@@ -78,7 +58,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "downgradeQr") {
     const tabId = sender.tab ? sender.tab.id : null;
-    handleDowngrade(msg.qrUrl, tabId, msg.pageUrl || "").then(sendResponse).catch(err => {
+    handleDowngrade(msg.qrUrl, tabId, msg.pageUrl || "", msg.fullUrl || "", msg.pageTl || "", msg.pageDsh || "", msg.pageAt || "").then(sendResponse).catch(err => {
       sendResponse({ ok: false, error: String(err) });
     });
     return true;
@@ -99,24 +79,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 function extractParams(html, pageUrl) {
   let at = "", dsh = "", tl = "";
 
-  const atPatterns = [
-    /"SNlM0e"\s*:\s*"([^"]+)"/,
-    /SNlM0e\\x22:\\x22([^\\]+)/
-  ];
-  for (const p of atPatterns) {
-    const m = html.match(p);
-    if (m && m[1]) { at = m[1]; break; }
-  }
+  const atPatterns = [/"SNlM0e"\s*:\s*"([^"]+)"/, /SNlM0e\\x22:\\x22([^\\]+)/];
+  for (const p of atPatterns) { const m = html.match(p); if (m && m[1]) { at = m[1]; break; } }
 
-  const dshPatterns = [
-    /"Qzxixc"\s*:\s*"([^"]+)"/,
-    /Qzxixc\\x22:\\x22([^\\]+)/,
-    /dsh=([A-Za-z0-9_.-]{10,})/
-  ];
-  for (const p of dshPatterns) {
-    const m = html.match(p);
-    if (m && m[1]) { dsh = m[1]; break; }
-  }
+  const dshPatterns = [/"Qzxixc"\s*:\s*"([^"]+)"/, /Qzxixc\\x22:\\x22([^\\]+)/, /dsh=([A-Za-z0-9_.-]{10,})/];
+  for (const p of dshPatterns) { const m = html.match(p); if (m && m[1]) { dsh = m[1]; break; } }
 
   const tlPatterns = [
     /key:\s*['"]ds:0['"][^\}]*data:\s*\[\s*"([^"]+)"\]/,
@@ -125,16 +92,11 @@ function extractParams(html, pageUrl) {
     /ADG-[A-Za-z0-9_-]+/,
     /AF_initDataCallback\(\{[^}]*key:\s*'ds:0'[^}]*data:\s*\[\s*"([^"]+)"/
   ];
-  for (const p of tlPatterns) {
-    const m = html.match(p);
-    if (m) { tl = m[1] || m[0]; break; }
-  }
+  for (const p of tlPatterns) { const m = html.match(p); if (m) { tl = m[1] || m[0]; break; } }
 
   if (!tl) {
     const allUrls = html.match(/tl=([A-Za-z0-9_.-]{5,})/g);
-    if (allUrls && allUrls.length > 0) {
-      tl = allUrls[0].replace("tl=", "");
-    }
+    if (allUrls && allUrls.length > 0) tl = allUrls[0].replace("tl=", "");
   }
 
   if (!tl && pageUrl) {
@@ -148,14 +110,51 @@ function extractParams(html, pageUrl) {
   if (!tl) {
     const dsBlocks = html.matchAll(/data:\s*\[\s*"([^"]{10,})"\s*\]/g);
     for (const dm of dsBlocks) {
-      if (dm[1] && !dm[1].includes(" ") && dm[1].length < 100) {
-        tl = dm[1];
-        break;
-      }
+      if (dm[1] && !dm[1].includes(" ") && dm[1].length < 100) { tl = dm[1]; break; }
     }
   }
 
   return { at, dsh, tl };
+}
+
+async function resolveInMainWorld(tabId, url) {
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId }, world: "MAIN",
+      func: async (u) => {
+        try {
+          const r = await fetch(u, { credentials: "include", redirect: "follow" });
+          return r.url || "";
+        } catch (e) { return ""; }
+      },
+      args: [url]
+    });
+    return (results && results[0] && results[0].result) || "";
+  } catch (e) { return ""; }
+}
+
+async function resolveViaTab(gcoUrl) {
+  return new Promise(async (resolve) => {
+    let done = false;
+    try {
+      const tab = await chrome.tabs.create({ url: gcoUrl, active: false });
+      const check = async () => {
+        if (done) return;
+        try {
+          const info = await chrome.tabs.get(tab.id);
+          if (info.url && info.url.includes("accounts.google.com")) {
+            done = true;
+            chrome.tabs.remove(tab.id).catch(() => {});
+            resolve(info.url);
+          } else if (!done) {
+            setTimeout(check, 500);
+          }
+        } catch (e) { if (!done) { done = true; resolve(""); } }
+      };
+      setTimeout(check, 1500);
+      setTimeout(() => { if (!done) { done = true; chrome.tabs.remove(tab.id).catch(() => {}); resolve(""); } }, 10000);
+    } catch (e) { resolve(""); }
+  });
 }
 
 async function resolveShortUrl(qrUrl) {
@@ -164,11 +163,7 @@ async function resolveShortUrl(qrUrl) {
     const loc = r.headers.get("location");
     if (loc) {
       if (loc.includes("accounts.google.com")) return loc;
-      try {
-        const r2 = await fetch(loc, { redirect: "manual" });
-        const loc2 = r2.headers.get("location");
-        if (loc2) return loc2;
-      } catch (e) {}
+      try { const r2 = await fetch(loc, { redirect: "manual" }); const loc2 = r2.headers.get("location"); if (loc2) return loc2; } catch (e) {}
       return loc;
     }
   } catch (e) {}
@@ -177,25 +172,21 @@ async function resolveShortUrl(qrUrl) {
     if (r.url && r.url.includes("accounts.google.com")) return r.url;
     const html = await r.text();
     const m = html.match(/devicephoneverification\/begin\?[^"'\s<>]+/);
-    if (m) {
-      return "https://accounts.google.com/" + m[0].replace(/\\u003d/g, "=").replace(/\\u0026/g, "&").replace(/&quot;.*$/, "");
-    }
+    if (m) return "https://accounts.google.com/" + m[0].replace(/\\u003d/g, "=").replace(/\\u0026/g, "&").replace(/&quot;.*$/, "");
     return r.url;
-  } catch (e) {
-    return qrUrl;
-  }
+  } catch (e) { return qrUrl; }
 }
 
 async function fetchInMainWorld(tabId, url) {
   const results = await chrome.scripting.executeScript({
     target: { tabId }, world: "MAIN",
     func: async (u) => {
-      try { const r = await fetch(u, { credentials: "include" }); return await r.text(); }
-      catch (e) { return ""; }
+      try { const r = await fetch(u, { credentials: "include" }); return { text: await r.text(), url: r.url }; }
+      catch (e) { return { text: "", url: "" }; }
     },
     args: [url]
   });
-  return (results && results[0] && results[0].result) ? results[0].result : "";
+  return (results && results[0] && results[0].result) || { text: "", url: "" };
 }
 
 async function rpcInMainWorld(tabId, rpcid, payload, sourcePath, tl, at) {
@@ -203,33 +194,19 @@ async function rpcInMainWorld(tabId, rpcid, payload, sourcePath, tl, at) {
     target: { tabId }, world: "MAIN",
     func: async (rpcid, payload, sourcePath, tl, at) => {
       const url = `https://accounts.google.com/devicephoneverification/_/DevicePhoneVerificationUi/data/batchexecute?rpcids=${rpcid}&source-path=${sourcePath}&hl=en&tl=${encodeURIComponent(tl)}&rt=c`;
-      const body = new URLSearchParams({
-        "f.req": JSON.stringify([[[rpcid, JSON.stringify(payload), null, "generic"]]]),
-        "at": at
-      });
-      const r = await fetch(url, {
-        method: "POST", credentials: "include",
-        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body: body.toString()
-      });
+      const body = new URLSearchParams({ "f.req": JSON.stringify([[[rpcid, JSON.stringify(payload), null, "generic"]]]), "at": at });
+      const r = await fetch(url, { method: "POST", credentials: "include", headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" }, body: body.toString() });
       return await r.text();
     },
     args: [rpcid, payload, sourcePath, tl, at]
   });
-  return (results && results[0] && results[0].result) ? results[0].result : "";
+  return (results && results[0] && results[0].result) || "";
 }
 
 async function rpcFallback(rpcid, payload, sourcePath, tl, at) {
   const url = `https://accounts.google.com/devicephoneverification/_/DevicePhoneVerificationUi/data/batchexecute?rpcids=${rpcid}&source-path=${sourcePath}&hl=en&tl=${encodeURIComponent(tl)}&rt=c`;
-  const body = new URLSearchParams({
-    "f.req": JSON.stringify([[[rpcid, JSON.stringify(payload), null, "generic"]]]),
-    "at": at
-  });
-  const r = await fetch(url, {
-    method: "POST", credentials: "include",
-    headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-    body: body.toString()
-  });
+  const body = new URLSearchParams({ "f.req": JSON.stringify([[[rpcid, JSON.stringify(payload), null, "generic"]]]), "at": at });
+  const r = await fetch(url, { method: "POST", credentials: "include", headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" }, body: body.toString() });
   return await r.text();
 }
 
@@ -240,43 +217,44 @@ async function callRpc(tabId, rpcid, payload, sourcePath, tl, at) {
   return await rpcFallback(rpcid, payload, sourcePath, tl, at);
 }
 
-async function handleDowngrade(qrUrl, tabId, pageUrl) {
-  let targetUrl = qrUrl;
+async function handleDowngrade(qrUrl, tabId, pageUrl, fullUrl, pageTl, pageDsh, pageAt) {
+  let targetUrl = fullUrl || qrUrl;
+  let at = pageAt || "", dsh = pageDsh || "", tl = pageTl || "";
+
   if (targetUrl.includes("g.co/verify/") || targetUrl.includes("g.co/")) {
-    targetUrl = await resolveShortUrl(qrUrl);
+    if (tabId) {
+      const resolved = await resolveInMainWorld(tabId, targetUrl);
+      if (resolved && resolved.includes("accounts.google.com")) targetUrl = resolved;
+    }
+    if (!targetUrl.includes("accounts.google.com")) {
+      const tabResolved = await resolveViaTab(qrUrl);
+      if (tabResolved && tabResolved.includes("accounts.google.com")) targetUrl = tabResolved;
+    }
+    if (!targetUrl.includes("accounts.google.com")) {
+      targetUrl = await resolveShortUrl(qrUrl);
+    }
   }
 
-  let at = "", dsh = "", tl = "";
-
-  // Extract tl/dsh from the resolved targetUrl (devicephoneverification/begin?...&tl=xxx&dsh=yyy)
   try {
     const tu = new URL(targetUrl);
-    const tlP = tu.searchParams.get("tl");
-    const dshP = tu.searchParams.get("dsh");
-    if (tlP) tl = tlP;
-    if (dshP) dsh = dshP;
+    if (!tl) { const p = tu.searchParams.get("tl"); if (p) tl = p; }
+    if (!dsh) { const p = tu.searchParams.get("dsh"); if (p) dsh = p; }
   } catch (e) {}
 
-  // Also try from the QR page URL
   if ((!tl || !dsh) && pageUrl) {
     try {
       const u = new URL(pageUrl);
       if (!tl) { const t = u.searchParams.get("tl"); if (t) tl = t; }
       if (!dsh) { const d = u.searchParams.get("dsh"); if (d) dsh = d; }
-      // Also check the 'continue' param which may contain tl=
-      if (!tl) {
-        const cont = u.searchParams.get("continue") || "";
-        const cm = cont.match(/[?&]tl=([^&]+)/);
-        if (cm) tl = decodeURIComponent(cm[1]);
-      }
+      if (!tl) { const cont = u.searchParams.get("continue") || ""; const cm = cont.match(/[?&]tl=([^&]+)/); if (cm) tl = decodeURIComponent(cm[1]); }
     } catch (e) {}
   }
 
-  if (tabId) {
+  if (tabId && targetUrl.includes("accounts.google.com")) {
     try {
-      const html = await fetchInMainWorld(tabId, targetUrl);
-      if (html) {
-        const ex = extractParams(html, pageUrl);
+      const result = await fetchInMainWorld(tabId, targetUrl);
+      if (result.text) {
+        const ex = extractParams(result.text, result.url || targetUrl);
         if (!at && ex.at) at = ex.at;
         if (!dsh && ex.dsh) dsh = ex.dsh;
         if (!tl && ex.tl) tl = ex.tl;
@@ -288,7 +266,7 @@ async function handleDowngrade(qrUrl, tabId, pageUrl) {
     try {
       const resp = await fetch(targetUrl, { credentials: "include" });
       const html = await resp.text();
-      const ex = extractParams(html, pageUrl);
+      const ex = extractParams(html, targetUrl);
       if (!at && ex.at) at = ex.at;
       if (!dsh && ex.dsh) dsh = ex.dsh;
       if (!tl && ex.tl) tl = ex.tl;
@@ -316,7 +294,7 @@ async function handleDowngrade(qrUrl, tabId, pageUrl) {
     if (!at) missing.push("SNlM0e");
     if (!dsh) missing.push("Qzxixc");
     if (!tl) missing.push("TL");
-    throw new Error("未能提取: " + missing.join(" / "));
+    throw new Error("未能提取: " + missing.join(" / ") + "（已尝试 MAIN world / 隐藏标签页 / SW fetch / 页面提取）");
   }
 
   await callRpc(tabId, "MypxBd", [tl, dsh, false, null, null, false, null, null, "browser"], "%2Fdevicephoneverification%2Finitiate", tl, at);
@@ -326,8 +304,8 @@ async function handleDowngrade(qrUrl, tabId, pageUrl) {
 
   if (tabId) {
     try {
-      const consentHtml = await fetchInMainWorld(tabId, consentUrl);
-      const m = consentHtml.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
+      const result = await fetchInMainWorld(tabId, consentUrl);
+      const m = result.text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
       if (m) rid = m[0];
     } catch (e) {}
   }

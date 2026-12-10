@@ -1,7 +1,7 @@
 /**
- * Google QR SMS Auto - Main-world Navigator Spoofing v2.2
+ * Google QR SMS Auto - Main-world Navigator Spoofing v2.4
  * Based on: https://github.com/havenicec/google-qr-sms-helper (MIT, havenicec)
- * v2.2: Only spoof on verification paths, skip sign-in pages to avoid "browser unsafe"
+ * v2.4: Only spoof on verification paths, skip sign-in pages to avoid "browser unsafe"
  */
 (() => {
   const path = location.pathname;

@@ -122,6 +122,14 @@ google-qr-sms-auto/
 
 ## 📋 六、更新日志 (Changelog)
 
+### v2.4.0 (2024-12-10) — 修复 TL 提取: MAIN world + 隐藏标签页解析 g.co
+
+- **MAIN world 解析 g.co 短链接** — 在页面上下文中 fetch，自动携带 Google session cookies
+- **隐藏标签页兜底** — 如 MAIN world fetch 因 CORS 失败，自动开后台标签页跟随重定向，读取最终 URL 中的 `tl=` 参数后关闭
+- **内容脚本预提取** — content.js 先从当前页面 HTML/URL 中提取 at、dsh、tl，连同 QR URL 一起发给 background
+- **fetchInMainWorld 增强** — 同时返回 `r.url`（最终重定向 URL），方便从 URL params 提取 tl/dsh
+- 全部文件版本号统一更新至 v2.4
+
 ### v2.3.0 (2024-12-10) — 修复 TL 参数提取
 
 **🐛 Bug Fix：彻底解决 `未能提取: TL` 报错**
