@@ -1,7 +1,8 @@
 /**
- * Google QR SMS Auto - Background Service Worker v2.4.1
+ * Google QR SMS Auto - Background Service Worker v2.5
  * Based on: https://github.com/havenicec/google-qr-sms-helper (MIT, havenicec)
- * v2.4.1: Fix TL extraction + consent UUID extraction - resolve g.co short URL via MAIN world + hidden tab fallback
+ * v2.5: 回归原项目纯 service-worker 的 RPC/consent 流程（移除 MAIN world RPC 指纹不一致问题），
+ *       仅保留真正必要的修复：TL 从 begin URL 参数提取 + g.co 解析兜底 + 失败时输出真实服务端响应诊断。
  */
 const IPAD_MINI_UA = "Mozilla/5.0 (iPad; CPU OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1";
 const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
@@ -59,17 +60,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "downgradeQr") {
     const tabId = sender.tab ? sender.tab.id : null;
     handleDowngrade(msg.qrUrl, tabId, msg.pageUrl || "", msg.fullUrl || "", msg.pageTl || "", msg.pageDsh || "", msg.pageAt || "").then(sendResponse).catch(err => {
-      sendResponse({ ok: false, error: String(err) });
+      sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });
     });
     return true;
   }
   if (msg.action === "startAutoFlow") {
     chrome.storage.local.set({ autoRunEnabled: true, autoRunStartedAt: Date.now() }).then(() => {
-      if (sender.tab && sender.tab.id) {
-        chrome.tabs.update(sender.tab.id, { url: CONSOLE_AUTO_URL });
-      } else {
-        chrome.tabs.create({ url: CONSOLE_AUTO_URL });
-      }
+      if (sender.tab && sender.tab.id) chrome.tabs.update(sender.tab.id, { url: CONSOLE_AUTO_URL });
+      else chrome.tabs.create({ url: CONSOLE_AUTO_URL });
       sendResponse({ ok: true });
     });
     return true;
@@ -79,54 +77,40 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 function extractParams(html, pageUrl) {
   let at = "", dsh = "", tl = "";
 
-  const atPatterns = [/"SNlM0e"\s*:\s*"([^"]+)"/, /SNlM0e\\x22:\\x22([^\\]+)/];
-  for (const p of atPatterns) { const m = html.match(p); if (m && m[1]) { at = m[1]; break; } }
+  const atM = html.match(/"SNlM0e"\s*:\s*"([^"]+)"/) || html.match(/SNlM0e\\x22:\\x22([^\\]+)/);
+  if (atM) at = atM[1];
 
-  const dshPatterns = [/"Qzxixc"\s*:\s*"([^"]+)"/, /Qzxixc\\x22:\\x22([^\\]+)/, /dsh=([A-Za-z0-9_.-]{10,})/];
-  for (const p of dshPatterns) { const m = html.match(p); if (m && m[1]) { dsh = m[1]; break; } }
+  const dshM = html.match(/"Qzxixc"\s*:\s*"([^"]+)"/) || html.match(/Qzxixc\\x22:\\x22([^\\]+)/) || html.match(/dsh=([A-Za-z0-9_.-]{10,})/);
+  if (dshM) dsh = dshM[1];
 
-  const tlPatterns = [
-    /key:\s*['"]ds:0['"][^\}]*data:\s*\[\s*"([^"]+)"\]/,
-    /"tl"\s*:\s*"([^"]{5,})"/,
-    /tl\\x22:\\x22([^\\]{5,}?)\\x22/,
-    /ADG-[A-Za-z0-9_-]+/,
-    /AF_initDataCallback\(\{[^}]*key:\s*'ds:0'[^}]*data:\s*\[\s*"([^"]+)"/
-  ];
-  for (const p of tlPatterns) { const m = html.match(p); if (m) { tl = m[1] || m[0]; break; } }
-
-  if (!tl) {
-    const allUrls = html.match(/tl=([A-Za-z0-9_.-]{5,})/g);
-    if (allUrls && allUrls.length > 0) tl = allUrls[0].replace("tl=", "");
-  }
-
-  if (!tl && pageUrl) {
-    try {
-      const u = new URL(pageUrl);
-      const tlParam = u.searchParams.get("tl");
-      if (tlParam) tl = tlParam;
-    } catch (e) {}
-  }
-
-  if (!tl) {
-    const dsBlocks = html.matchAll(/data:\s*\[\s*"([^"]{10,})"\s*\]/g);
-    for (const dm of dsBlocks) {
-      if (dm[1] && !dm[1].includes(" ") && dm[1].length < 100) { tl = dm[1]; break; }
-    }
-  }
+  const ds0 = html.match(/key:\s*['"]ds:0['"][^\}]*data:\s*\[\s*"([^"]+)"\]/);
+  if (ds0) tl = ds0[1];
+  if (!tl) { const m = html.match(/ADG-[A-Za-z0-9_-]+/); if (m) tl = m[0]; }
+  if (!tl) { const m = html.match(/"tl"\s*:\s*"([^"]{5,})"/); if (m) tl = m[1]; }
+  if (!tl) { const m = html.match(/tl=([A-Za-z0-9_.-]{5,})/); if (m) tl = m[1]; }
+  if (!tl && pageUrl) { try { const t = new URL(pageUrl).searchParams.get("tl"); if (t) tl = t; } catch (e) {} }
 
   return { at, dsh, tl };
+}
+
+// ---- g.co 短链解析：优先原项目做法（SW fetch 跟随重定向，返回的最终 URL / HTML 里找 begin），再用 MAIN world / 隐藏标签页兜底 ----
+async function resolveShortUrlSW(qrUrl) {
+  try {
+    const r = await fetch(qrUrl, { credentials: "include" });
+    if (r.url && r.url.includes("devicephoneverification")) return r.url;
+    const html = await r.text();
+    const m = html.match(/devicephoneverification\/begin\?[^"'\s<>]+/);
+    if (m) return "https://accounts.google.com/" + m[0].replace(/\\u003d/g, "=").replace(/\\u0026/g, "&").replace(/&quot;.*$/, "");
+    if (r.url && r.url.includes("accounts.google.com")) return r.url;
+  } catch (e) {}
+  return "";
 }
 
 async function resolveInMainWorld(tabId, url) {
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId }, world: "MAIN",
-      func: async (u) => {
-        try {
-          const r = await fetch(u, { credentials: "include", redirect: "follow" });
-          return r.url || "";
-        } catch (e) { return ""; }
-      },
+      func: async (u) => { try { const r = await fetch(u, { credentials: "include", redirect: "follow" }); return r.url || ""; } catch (e) { return ""; } },
       args: [url]
     });
     return (results && results[0] && results[0].result) || "";
@@ -142,13 +126,8 @@ async function resolveViaTab(gcoUrl) {
         if (done) return;
         try {
           const info = await chrome.tabs.get(tab.id);
-          if (info.url && info.url.includes("accounts.google.com")) {
-            done = true;
-            chrome.tabs.remove(tab.id).catch(() => {});
-            resolve(info.url);
-          } else if (!done) {
-            setTimeout(check, 500);
-          }
+          if (info.url && info.url.includes("accounts.google.com")) { done = true; chrome.tabs.remove(tab.id).catch(() => {}); resolve(info.url); }
+          else if (!done) setTimeout(check, 500);
         } catch (e) { if (!done) { done = true; resolve(""); } }
       };
       setTimeout(check, 1500);
@@ -157,131 +136,72 @@ async function resolveViaTab(gcoUrl) {
   });
 }
 
-async function resolveShortUrl(qrUrl) {
-  try {
-    const r = await fetch(qrUrl, { redirect: "manual" });
-    const loc = r.headers.get("location");
-    if (loc) {
-      if (loc.includes("accounts.google.com")) return loc;
-      try { const r2 = await fetch(loc, { redirect: "manual" }); const loc2 = r2.headers.get("location"); if (loc2) return loc2; } catch (e) {}
-      return loc;
-    }
-  } catch (e) {}
-  try {
-    const r = await fetch(qrUrl, { credentials: "include" });
-    if (r.url && r.url.includes("accounts.google.com")) return r.url;
-    const html = await r.text();
-    const m = html.match(/devicephoneverification\/begin\?[^"'\s<>]+/);
-    if (m) return "https://accounts.google.com/" + m[0].replace(/\\u003d/g, "=").replace(/\\u0026/g, "&").replace(/&quot;.*$/, "");
-    return r.url;
-  } catch (e) { return qrUrl; }
-}
-
 async function fetchInMainWorld(tabId, url) {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId }, world: "MAIN",
-    func: async (u) => {
-      try { const r = await fetch(u, { credentials: "include" }); return { text: await r.text(), url: r.url }; }
-      catch (e) { return { text: "", url: "" }; }
-    },
-    args: [url]
-  });
-  return (results && results[0] && results[0].result) || { text: "", url: "" };
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId }, world: "MAIN",
+      func: async (u) => { try { const r = await fetch(u, { credentials: "include" }); return { text: await r.text(), url: r.url }; } catch (e) { return { text: "", url: "" }; } },
+      args: [url]
+    });
+    return (results && results[0] && results[0].result) || { text: "", url: "" };
+  } catch (e) { return { text: "", url: "" }; }
 }
 
-async function rpcInMainWorld(tabId, rpcid, payload, sourcePath, tl, at) {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId }, world: "MAIN",
-    func: async (rpcid, payload, sourcePath, tl, at) => {
-      const url = `https://accounts.google.com/devicephoneverification/_/DevicePhoneVerificationUi/data/batchexecute?rpcids=${rpcid}&source-path=${sourcePath}&hl=en&tl=${encodeURIComponent(tl)}&rt=c`;
-      const body = new URLSearchParams({ "f.req": JSON.stringify([[[rpcid, JSON.stringify(payload), null, "generic"]]]), "at": at });
-      const r = await fetch(url, { method: "POST", credentials: "include", headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" }, body: body.toString() });
-      return await r.text();
-    },
-    args: [rpcid, payload, sourcePath, tl, at]
-  });
-  return (results && results[0] && results[0].result) || "";
-}
-
-async function rpcFallback(rpcid, payload, sourcePath, tl, at) {
+// RPC：纯 service worker（与原项目一致，干净的 iPhone-UA 设备模拟，无页面指纹）
+async function callRpcSW(rpcid, payload, sourcePath, tl, at) {
   const url = `https://accounts.google.com/devicephoneverification/_/DevicePhoneVerificationUi/data/batchexecute?rpcids=${rpcid}&source-path=${sourcePath}&hl=en&tl=${encodeURIComponent(tl)}&rt=c`;
   const body = new URLSearchParams({ "f.req": JSON.stringify([[[rpcid, JSON.stringify(payload), null, "generic"]]]), "at": at });
   const r = await fetch(url, { method: "POST", credentials: "include", headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" }, body: body.toString() });
   return await r.text();
 }
 
-async function callRpc(tabId, rpcid, payload, sourcePath, tl, at) {
-  if (tabId) {
-    try { const r = await rpcInMainWorld(tabId, rpcid, payload, sourcePath, tl, at); if (r) return r; } catch (e) {}
-  }
-  return await rpcFallback(rpcid, payload, sourcePath, tl, at);
-}
-
 async function handleDowngrade(qrUrl, tabId, pageUrl, fullUrl, pageTl, pageDsh, pageAt) {
-  let targetUrl = fullUrl || qrUrl;
+  let targetUrl = (fullUrl && fullUrl.includes("devicephoneverification")) ? fullUrl : qrUrl;
+
+  if (targetUrl.includes("g.co/")) {
+    let r = await resolveShortUrlSW(targetUrl);
+    if (!r && tabId) r = await resolveInMainWorld(tabId, qrUrl);
+    if (!r) r = await resolveViaTab(qrUrl);
+    if (r && r.includes("accounts.google.com")) targetUrl = r;
+  }
+
   let at = pageAt || "", dsh = pageDsh || "", tl = pageTl || "";
 
-  if (targetUrl.includes("g.co/verify/") || targetUrl.includes("g.co/")) {
-    if (tabId) {
-      const resolved = await resolveInMainWorld(tabId, targetUrl);
-      if (resolved && resolved.includes("accounts.google.com")) targetUrl = resolved;
-    }
-    if (!targetUrl.includes("accounts.google.com")) {
-      const tabResolved = await resolveViaTab(qrUrl);
-      if (tabResolved && tabResolved.includes("accounts.google.com")) targetUrl = tabResolved;
-    }
-    if (!targetUrl.includes("accounts.google.com")) {
-      targetUrl = await resolveShortUrl(qrUrl);
-    }
-  }
-
+  // TL/dsh 优先从 begin URL 查询参数提取（Google 已把 tl 挪到 URL，HTML 里的 ds:0/ADG- 已失效）
   try {
-    const tu = new URL(targetUrl);
-    if (!tl) { const p = tu.searchParams.get("tl"); if (p) tl = p; }
-    if (!dsh) { const p = tu.searchParams.get("dsh"); if (p) dsh = p; }
+    const u = new URL(targetUrl);
+    if (!tl) { const t = u.searchParams.get("tl"); if (t) tl = t; }
+    if (!dsh) { const d = u.searchParams.get("dsh"); if (d) dsh = d; }
   } catch (e) {}
 
-  if ((!tl || !dsh) && pageUrl) {
-    try {
-      const u = new URL(pageUrl);
-      if (!tl) { const t = u.searchParams.get("tl"); if (t) tl = t; }
-      if (!dsh) { const d = u.searchParams.get("dsh"); if (d) dsh = d; }
-      if (!tl) { const cont = u.searchParams.get("continue") || ""; const cm = cont.match(/[?&]tl=([^&]+)/); if (cm) tl = decodeURIComponent(cm[1]); }
-    } catch (e) {}
-  }
+  // 拉取 begin 页（SW fetch 带 cookies）提取 at/dsh/tl
+  let beginHtml = "";
+  try {
+    const initResp = await fetch(targetUrl, { credentials: "include" });
+    beginHtml = await initResp.text();
+    const ex = extractParams(beginHtml, targetUrl);
+    if (!at && ex.at) at = ex.at;
+    if (!dsh && ex.dsh) dsh = ex.dsh;
+    if (!tl && ex.tl) tl = ex.tl;
+  } catch (e) {}
 
-  if (tabId && targetUrl.includes("accounts.google.com")) {
-    try {
-      const result = await fetchInMainWorld(tabId, targetUrl);
-      if (result.text) {
-        const ex = extractParams(result.text, result.url || targetUrl);
-        if (!at && ex.at) at = ex.at;
-        if (!dsh && ex.dsh) dsh = ex.dsh;
-        if (!tl && ex.tl) tl = ex.tl;
-      }
-    } catch (e) {}
-  }
-
-  if (!at || !dsh || !tl) {
-    try {
-      const resp = await fetch(targetUrl, { credentials: "include" });
-      const html = await resp.text();
-      const ex = extractParams(html, targetUrl);
+  // 若 SW 未取全（cookie 不足时），用 MAIN world 补齐
+  if ((!at || !dsh || !tl) && tabId) {
+    const res = await fetchInMainWorld(tabId, targetUrl);
+    if (res.text) {
+      const ex = extractParams(res.text, res.url || targetUrl);
       if (!at && ex.at) at = ex.at;
       if (!dsh && ex.dsh) dsh = ex.dsh;
       if (!tl && ex.tl) tl = ex.tl;
-    } catch (e) {}
+    }
   }
 
+  // 再不行，读当前页 HTML
   if ((!at || !dsh || !tl) && tabId) {
     try {
-      const results = await chrome.scripting.executeScript({
-        target: { tabId }, world: "MAIN",
-        func: () => ({ html: document.documentElement.innerHTML, url: location.href })
-      });
+      const results = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: () => ({ html: document.documentElement.innerHTML, url: location.href }) });
       if (results && results[0] && results[0].result) {
-        const { html, url } = results[0].result;
-        const ex = extractParams(html, url);
+        const ex = extractParams(results[0].result.html, results[0].result.url);
         if (!at && ex.at) at = ex.at;
         if (!dsh && ex.dsh) dsh = ex.dsh;
         if (!tl && ex.tl) tl = ex.tl;
@@ -290,68 +210,32 @@ async function handleDowngrade(qrUrl, tabId, pageUrl, fullUrl, pageTl, pageDsh, 
   }
 
   if (!at || !dsh || !tl) {
-    const missing = [];
-    if (!at) missing.push("SNlM0e");
-    if (!dsh) missing.push("Qzxixc");
-    if (!tl) missing.push("TL");
-    throw new Error("未能提取: " + missing.join(" / ") + "（已尝试 MAIN world / 隐藏标签页 / SW fetch / 页面提取）");
+    const miss = [];
+    if (!at) miss.push("SNlM0e");
+    if (!dsh) miss.push("Qzxixc");
+    if (!tl) miss.push("TL");
+    throw new Error("未能提取: " + miss.join(" / "));
   }
 
-  const initiateResp = await callRpc(tabId, "MypxBd", [tl, dsh, false, null, null, false, null, null, "browser"], "%2Fdevicephoneverification%2Finitiate", tl, at);
-
-  let rid = "";
-  const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-
-  if (initiateResp) {
-    const m = initiateResp.match(uuidRe);
-    if (m) rid = m[0];
-    if (!rid) { const rm = initiateResp.match(/requestId['":\s]+['"]([^'"]{8,})['"]/); if (rm) rid = rm[1]; }
-  }
+  // ---- RPC + consent：纯 service worker 流程（原项目验证可用） ----
+  const initiateResp = await callRpcSW("MypxBd", [tl, dsh, false, null, null, false, null, null, "browser"], "%2Fdevicephoneverification%2Finitiate", tl, at);
 
   const consentUrl = `https://accounts.google.com/devicephoneverification/consent?flow=browser&plt&dsh=${encodeURIComponent(dsh)}&hl=en&tl=${encodeURIComponent(tl)}`;
+  const consentResp = await fetch(consentUrl, { credentials: "include" });
+  const consentHtml = await consentResp.text();
 
-  if (!rid && tabId) {
-    try {
-      const result = await fetchInMainWorld(tabId, consentUrl);
-      if (result.text) {
-        let m = result.text.match(uuidRe);
-        if (m) rid = m[0];
-        if (!rid) { m = result.text.match(/requestId['":\s]+['"]([^'"]{8,})['"]/); if (m) rid = m[1]; }
-        if (!rid) { m = result.text.match(/rid['":\s]+['"]([^'"]{8,})['"]/); if (m) rid = m[1]; }
-        if (!rid) { m = result.text.match(/"([0-9a-f]{32,})"/); if (m) rid = m[1]; }
-      }
-    } catch (e) {}
-  }
+  const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+  let rid = "";
+  const cm = consentHtml.match(uuidRe);
+  if (cm) rid = cm[0];
+  if (!rid && initiateResp) { const im = initiateResp.match(uuidRe); if (im) rid = im[0]; }
 
   if (!rid) {
-    try {
-      const ctab = await chrome.tabs.create({ url: consentUrl, active: false });
-      await new Promise(r => setTimeout(r, 3000));
-      try {
-        const results = await chrome.scripting.executeScript({
-          target: { tabId: ctab.id }, world: "MAIN",
-          func: () => document.documentElement.innerHTML
-        });
-        const html = (results && results[0] && results[0].result) || "";
-        let m = html.match(uuidRe);
-        if (m) rid = m[0];
-        if (!rid) { m = html.match(/requestId['":\s]+['"]([^'"]{8,})['"]/); if (m) rid = m[1]; }
-        if (!rid) { m = html.match(/"([0-9a-f]{32,})"/); if (m) rid = m[1]; }
-      } finally { chrome.tabs.remove(ctab.id).catch(() => {}); }
-    } catch (e) {}
+    // 诊断：把真实服务端响应片段带回，避免继续盲猜
+    const clean = (s) => (s || "").replace(/\s+/g, " ").replace(/[^\x20-\x7e\u4e00-\u9fff]/g, "").slice(0, 140);
+    throw new Error("未能从 consent 页提取 UUID ｜ MypxBd响应: [" + clean(initiateResp) + "] ｜ consent响应: [" + clean(consentHtml) + "]");
   }
 
-  if (!rid) {
-    try {
-      const consentResp = await fetch(consentUrl, { credentials: "include" });
-      const consentHtml = await consentResp.text();
-      const m = consentHtml.match(uuidRe);
-      if (m) rid = m[0];
-    } catch (e) {}
-  }
-
-  if (!rid) throw new Error("未能从 consent 页提取 UUID（已尝试 MypxBd 响应 / MAIN world / 隐藏标签页 / SW fetch）");
-
-  const ydResp = await callRpc(tabId, "YDtwf", [null, rid, dsh, 7, null, tl, false], "%2Fdevicephoneverification%2Fmodacintro", tl, at);
+  const ydResp = await callRpcSW("YDtwf", [null, rid, dsh, 7, null, tl, false], "%2Fdevicephoneverification%2Fmodacintro", tl, at);
   return { ok: true, rid, ydResp };
 }

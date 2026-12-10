@@ -1,5 +1,5 @@
 /**
- * Google QR SMS Auto - Content Script v2.4
+ * Google QR SMS Auto - Content Script v2.5
  * Based on: https://github.com/havenicec/google-qr-sms-helper (MIT License, Copyright (c) 2026 havenicec)
  * v2.4: Send pre-extracted params to background, improved URL resolution
  */
@@ -15,7 +15,7 @@
 
   const title = document.createElement("div");
   title.style.cssText = "font-weight:700;font-size:14px;display:flex;justify-content:space-between;align-items:center;";
-  title.textContent = "\u26A1 Google \u9A8C\u8BC1\u964D\u7EA7\u52A9\u624B v2.4";
+  title.textContent = "\u26A1 Google \u9A8C\u8BC1\u964D\u7EA7\u52A9\u624B v2.5";
   panel.appendChild(title);
 
   const statusEl = document.createElement("div");
