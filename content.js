@@ -1,7 +1,7 @@
 /**
- * Google QR SMS Auto - Content Script v2.5
+ * Google QR SMS Auto - Content Script v2.5.1
  * Based on: https://github.com/havenicec/google-qr-sms-helper (MIT License, Copyright (c) 2026 havenicec)
- * v2.4: Send pre-extracted params to background, improved URL resolution
+ * v2.5.1: 新增「复制诊断日志」按钮，方便用户一键复制脱敏日志反馈给作者。
  */
 (() => {
   const isCloudConsole = location.hostname === "console.cloud.google.com";
@@ -15,7 +15,7 @@
 
   const title = document.createElement("div");
   title.style.cssText = "font-weight:700;font-size:14px;display:flex;justify-content:space-between;align-items:center;";
-  title.textContent = "\u26A1 Google \u9A8C\u8BC1\u964D\u7EA7\u52A9\u624B v2.5";
+  title.textContent = "\u26A1 Google \u9A8C\u8BC1\u964D\u7EA7\u52A9\u624B v2.5.1";
   panel.appendChild(title);
 
   const statusEl = document.createElement("div");
@@ -27,6 +27,57 @@
   panel.appendChild(btn);
 
   document.body.appendChild(panel);
+
+  // ---- 诊断日志（本地，脱敏）----
+  const cLogs = [];
+  let lastError = "";
+  function clog(s) {
+    cLogs.push("[" + new Date().toISOString().slice(11, 19) + "][ct] " + s);
+    if (cLogs.length > 40) cLogs.shift();
+  }
+
+  const logBtn = document.createElement("button");
+  logBtn.style.cssText = "background:rgba(255,255,255,0.15);color:#fff;border:1px solid rgba(255,255,255,0.45);padding:6px 10px;border-radius:6px;font-weight:500;cursor:pointer;font-size:12px;";
+  logBtn.textContent = "📋 复制诊断日志（反馈用）";
+  panel.appendChild(logBtn);
+
+  async function copyDiag() {
+    let bgLogs = "";
+    try {
+      const r = await chrome.runtime.sendMessage({ action: "getLogs" });
+      if (r && r.logs) bgLogs = r.logs;
+    } catch (e) { bgLogs = "(获取后台日志失败: " + e.message + ")"; }
+
+    const report = [
+      "=== Google 验证降级助手 诊断日志 ===",
+      "版本: v2.5.1",
+      "时间: " + new Date().toISOString(),
+      "页面: " + location.pathname,
+      "域名: " + location.hostname,
+      "UA: " + navigator.userAgent,
+      "最近错误: " + (lastError || "(无)"),
+      "--- 内容脚本日志 ---",
+      cLogs.join("\n") || "(无)",
+      "--- 后台日志 ---",
+      bgLogs || "(无)",
+      "=== 日志结束（已脱敏 token/邮箱）==="
+    ].join("\n");
+
+    try {
+      await navigator.clipboard.writeText(report);
+      statusEl.textContent = "📋 诊断日志已复制到剪贴板，粘贴发给作者即可";
+    } catch (e) {
+      const ta = document.createElement("textarea");
+      ta.value = report;
+      ta.style.cssText = "position:fixed;z-index:2147483647;left:10px;bottom:10px;width:420px;height:220px;font-size:11px;";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (_) {}
+      statusEl.textContent = "📋 已弹出日志框，请 Ctrl+C 复制后关闭";
+      setTimeout(() => { ta.remove(); }, 15000);
+    }
+  }
+  logBtn.onclick = copyDiag;
 
   if (isCloudConsole) {
     let shellClicked = false, verifyClicked = false;
@@ -186,6 +237,7 @@
       btn.disabled = true;
       btn.textContent = "\u6B63\u5728\u8BC6\u522B\u5E76\u6CE8\u5165...";
       const qrUrl = preExtractedUrl || (await extractQrUrlFromPage());
+      clog("已识别二维码: " + (qrUrl.includes("g.co") ? "g.co短链" : "直链"));
 
       let fullUrl = "";
       const html = document.documentElement.innerHTML;
@@ -226,6 +278,8 @@
       }
       location.replace(targetUrl);
     } catch (e) {
+      lastError = e.message;
+      clog("ERROR: " + e.message);
       statusEl.innerHTML = "\u274C Error: " + e.message;
       btn.disabled = false;
       btn.textContent = "\u91CD\u8BD5\u4E00\u952E\u964D\u7EA7";
