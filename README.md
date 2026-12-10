@@ -9,7 +9,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Manifest-V3-1a73e8?style=flat-square&logo=googlechrome&logoColor=white" alt="Manifest V3" />
-  <img src="https://img.shields.io/badge/Version-2.2.0-34a853?style=flat-square" alt="Version 2.1.0" />
+  <img src="https://img.shields.io/badge/Version-2.3.0-34a853?style=flat-square" alt="Version 2.1.0" />
   <img src="https://img.shields.io/badge/License-MIT-fbbc04?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Platform-Chrome%20%7C%20Edge%20%7C%20Brave-ea4335?style=flat-square" alt="Platform" />
 </p>
@@ -121,6 +121,15 @@ google-qr-sms-auto/
 ---
 
 ## 📋 六、更新日志 (Changelog)
+
+### v2.3.0 (2024-12-10) — 修复 TL 参数提取
+
+**🐛 Bug Fix：彻底解决 `未能提取: TL` 报错**
+
+- **根因**：`g.co/verify/xxx` 短链重定向后的 URL 为 `devicephoneverification/begin?tl=xxx&dsh=yyy`，TL 就在 URL 查询参数中，但之前只从 HTML 正则提取，Google 页面格式已变导致正则全部失配。
+- **修复**：**优先从重定向 URL 的 `?tl=` 参数直接提取**，不再依赖 HTML 页面格式。
+- 同时从 QR 页面 URL 的 `continue` 参数中提取 `tl=` 作为备选
+- 面板版本号更新为 v2.3
 
 ### v2.2.0 (2024-12-09) — 修复浏览器不安全 + TL 提取
 
