@@ -9,7 +9,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Manifest-V3-1a73e8?style=flat-square&logo=googlechrome&logoColor=white" alt="Manifest V3" />
-  <img src="https://img.shields.io/badge/Version-2.1.0-34a853?style=flat-square" alt="Version 2.1.0" />
+  <img src="https://img.shields.io/badge/Version-2.2.0-34a853?style=flat-square" alt="Version 2.1.0" />
   <img src="https://img.shields.io/badge/License-MIT-fbbc04?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Platform-Chrome%20%7C%20Edge%20%7C%20Brave-ea4335?style=flat-square" alt="Platform" />
 </p>
@@ -121,6 +121,28 @@ google-qr-sms-auto/
 ---
 
 ## 📋 六、更新日志 (Changelog)
+
+### v2.2.0 (2024-12-09) — 修复浏览器不安全 + TL 提取
+
+**🐛 Bug Fix：解决安装插件后 Google 提示「此浏览器或应用可能不安全，无法登录」**
+
+- **根因**：DNR Rule 1 使用 `||accounts.google.com/*` 全站匹配，连正常登录页 `/v3/signin/*` 的 UA 也被篡改为 iPad Mini，Google 检测到 UA 与真实浏览器不一致直接拒绝登录。
+- **修复**：将 1 条全站规则拆分为 **5 条精准路径规则**：
+  | 规则 | 路径 | UA |
+  |------|------|-----|
+  | Rule 1 | `/challenge/*` | iPad Mini |
+  | Rule 3 | `/uplevelingstep/*` | iPad Mini |
+  | Rule 4 | `/_/IdvUplevelingUi/*` | iPad Mini |
+  | Rule 2 | `/devicephoneverification/*` | iPhone |
+  | Rule 5 | `/_/DevicePhoneVerificationUi/*` | iPhone |
+- 正常登录页 (`/v3/signin/*`、`/ServiceLogin` 等) **不再被 UA 伪装**，彻底解决「浏览器不安全」
+
+**🐛 Bug Fix：解决 `未能提取: TL` 参数报错**
+
+- `ua_spoof.js` 新增 `location.pathname` 检查，仅在验证路径生效
+- 新增从当前页面 URL 的 `?tl=` 查询参数直接提取 TL
+- 新增 `AF_initDataCallback` 和通用 `data:["..."]` 正则模式
+- content.js 现在传入 `pageUrl` 供后台解析 URL 中的 `tl=` 和 `dsh=`
 
 ### v2.1.0 (2024-12-04) — 修复参数提取失败
 
