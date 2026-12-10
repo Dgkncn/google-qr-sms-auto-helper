@@ -9,7 +9,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Manifest-V3-1a73e8?style=flat-square&logo=googlechrome&logoColor=white" alt="Manifest V3" />
-  <img src="https://img.shields.io/badge/Version-2.3.0-34a853?style=flat-square" alt="Version 2.1.0" />
+  <img src="https://img.shields.io/badge/Version-2.5.2-34a853?style=flat-square" alt="Version 2.5.2" />
   <img src="https://img.shields.io/badge/License-MIT-fbbc04?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Platform-Chrome%20%7C%20Edge%20%7C%20Brave-ea4335?style=flat-square" alt="Platform" />
 </p>
@@ -18,6 +18,22 @@
   <b>一键全自动将 Google 桌面端强制跨设备扫码验证（MO-SMS / GMS Constellation）降级并自动弹出「短信手机号输入框」。</b><br/>
   One-click full automation: Navigate to Google Cloud Console, trigger Cloud Shell Verify, inject <code>[3,null,4]</code> fallback state, and auto-open the 6-digit SMS phone input box.
 </p>
+
+---
+
+> [!CAUTION]
+> ## ⚠️ 重要状态公告：Google 已于 2026 年 12 月上旬封禁此降级方法
+>
+> 经 v2.5.1 诊断日志实测确认：二维码 → 短信的**降级 RPC（`MypxBd`）现已被 Google 服务端返回 `HTTP 400` 拒绝**。参数提取（`SNlM0e` / `Qzxixc` / `TL`）全部正常，失败发生在服务端——**这是服务端封禁，任何纯客户端插件都无法绕过**。
+>
+> 上游原项目 [havenicec/google-qr-sms-helper](https://github.com/havenicec/google-qr-sms-helper/issues) 的 Issue 区亦有多位用户确认「**拉闸了，Google 修复了**」「12 月 9 日起此法不再奏效」。
+>
+> ### ✅ 社区实测仍可用的替代方案
+> - **iPhone + 人脸解锁**：最多人确认可靠。⚠️ 人脸验证**连续失败 2 次可能锁定 30 天**，切勿反复硬刷。
+> - **手机 / 平板打开验证链接做网页自拍（扫脸）**：在手机或平板浏览器打开验证页，直接在网页上完成自拍/人脸，通过后 Antigravity / Gemini CLI 即恢复正常（无需扫二维码）。
+>
+> ### 本插件当前仍有用的部分
+> 仍保留：**自动导航 Console、自动唤起 Cloud Shell Verify、自动识别二维码、诊断日志收集**。降级注入这一步因 Google 封禁已失效，面板会如实报 `MypxBd 400`，可点「📋 复制诊断日志」查看。
 
 ---
 
@@ -137,6 +153,13 @@ google-qr-sms-auto/
 ---
 
 ## 📋 六、更新日志 (Changelog)
+
+### v2.5.2 (2026-12-10) — ⚠️ 状态公告：Google 封禁降级方法
+
+- **经诊断日志实测确认**：降级 RPC `MypxBd` 被 Google 服务端返回 `HTTP 400` 拒绝（约 12/9 起）
+- 参数提取全部正常，失败在服务端 —— **服务端封禁，纯客户端无法绕过**
+- README 顶部加入状态公告 + 社区实测可用的替代方案（iPhone 人脸 / 网页自拍扫脸）
+- 保留插件自动化与诊断日志部分
 
 ### v2.5.1 (2026-12-10) — 新增本地诊断日志收集
 
