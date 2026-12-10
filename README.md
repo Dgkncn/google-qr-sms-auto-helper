@@ -73,6 +73,13 @@ git clone https://github.com/Dgkncn/google-qr-sms-auto-helper.git
 > [!TIP]
 > 页面右下角依然保留了可视化状态悬浮窗与手动兜底按钮，方便实时查看当前自动化进度或在网络卡顿时手动重试。
 
+> [!NOTE]
+> **手动触发 Cloud Shell**：如果进入 Console 页面加载完成后没有自动弹出 Verify 验证窗口，可以手动点击页面右上角的 Cloud Shell 终端按钮触发：
+>
+> ![Cloud Shell 按钮](images/cloud-shell-button.png)
+>
+> 点击后等待底部弹出 Verify 按钮，插件会自动检测并点击。
+
 ---
 
 ## ✨ 三、全自动工作流架构 (Architecture & Workflow)
